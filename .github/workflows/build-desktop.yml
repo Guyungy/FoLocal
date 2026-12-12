@@ -393,11 +393,11 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            apps/desktop/out/make/**/Folo-*.dmg
-            apps/desktop/out/make/**/Folo-*.zip
-            apps/desktop/out/make/**/Folo-*.exe
-            apps/desktop/out/make/**/Folo-*.AppImage
-            apps/desktop/out/make/**/Folo-*.deb
+            apps/desktop/out/make/**/FoLocal-*.dmg
+            apps/desktop/out/make/**/FoLocal-*.zip
+            apps/desktop/out/make/**/FoLocal-*.exe
+            apps/desktop/out/make/**/FoLocal-*.AppImage
+            apps/desktop/out/make/**/FoLocal-*.deb
             apps/desktop/out/make/**/*.yml
             apps/desktop/dist/manifest.yml
             apps/desktop/dist/*.tar.gz
@@ -490,11 +490,11 @@ jobs:
           release_files="$RUNNER_TEMP/desktop-release-files.txt"
 
           cat <<'EOF' > "$release_files"
-          apps/desktop/out/make/**/Folo-*.dmg
-          apps/desktop/out/make/**/Folo-*.zip
-          apps/desktop/out/make/**/Folo-*.exe
-          apps/desktop/out/make/**/Folo-*.AppImage
-          apps/desktop/out/make/**/Folo-*.deb
+          apps/desktop/out/make/**/FoLocal-*.dmg
+          apps/desktop/out/make/**/FoLocal-*.zip
+          apps/desktop/out/make/**/FoLocal-*.exe
+          apps/desktop/out/make/**/FoLocal-*.AppImage
+          apps/desktop/out/make/**/FoLocal-*.deb
           apps/desktop/out/make/**/*.yml
           apps/desktop/dist/manifest.yml
           apps/desktop/dist/*.tar.gz

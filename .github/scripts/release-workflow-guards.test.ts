@@ -14,6 +14,12 @@ describe("release build workflow guards", () => {
     },
   )
 
+  it.each(["android", "ios"])("keeps %s packaging manual by default on FoLocal", (target) => {
+    expect(workflow(`build-${target}.yml`)).toContain(
+      "(github.repository != 'Guyungy/FoLocal' || github.event_name == 'workflow_dispatch' || vars.ENABLE_MOBILE_BUILDS == 'true') &&",
+    )
+  })
+
   it("skips direct mobile push builds for desktop release commits on main", () => {
     const androidWorkflow = workflow("build-android.yml")
     const iosWorkflow = workflow("build-ios.yml")
@@ -30,5 +36,14 @@ describe("release build workflow guards", () => {
 
     expect(desktopWorkflow).toContain("github.ref == 'refs/heads/mobile-main'")
     expect(desktopWorkflow).toContain("release(mobile):")
+  })
+
+  it("collects the packaged desktop product for attestation and release", () => {
+    const { productName } = JSON.parse(readFileSync("apps/desktop/package.json", "utf8"))
+    const desktopWorkflow = workflow("build-desktop.yml")
+    for (const extension of ["dmg", "zip", "exe", "AppImage", "deb"]) {
+      const pattern = `apps/desktop/out/make/**/${productName}-*.${extension}`
+      expect(desktopWorkflow.split(pattern)).toHaveLength(3)
+    }
   })
 })

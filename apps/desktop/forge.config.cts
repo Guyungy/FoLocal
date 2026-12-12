@@ -31,6 +31,8 @@ const isMicrosoftStore =
   process.argv.find((arg) => arg.startsWith("--ms"))?.split("=")[1] === "true"
 
 const isStaging = mode === "staging"
+const appName = isStaging ? `${LOCAL_APP_NAME} Staging` : LOCAL_APP_NAME
+const linuxName = isStaging ? "folocal-staging" : "folocal"
 
 const artifactRegex = /.*\.(?:exe|dmg|AppImage|zip|deb)$/
 const platformNamesMap = {
@@ -144,7 +146,8 @@ const ignorePattern = new RegExp(`^/node_modules/(?!(?:${keepModulePattern})(?:/
 
 const config: ForgeConfig = {
   packagerConfig: {
-    name: isStaging ? `${LOCAL_APP_NAME} Staging` : LOCAL_APP_NAME,
+    name: appName,
+    executableName: (platform ?? process.platform) === "linux" ? linuxName : undefined,
     appCategoryType: "public.app-category.news",
     buildVersion: process.env.BUILD_VERSION || undefined,
     appBundleId: isStaging ? `${LOCAL_APP_ID}.staging` : LOCAL_APP_ID,
@@ -244,10 +247,9 @@ const config: ForgeConfig = {
     new MakerDeb(
       {
         options: {
-          name: isStaging ? "folo-staging" : "folo",
-          productName: isStaging ? "Folo Staging" : "Folo",
-          // must match the executable emitted by electron-packager (packagerConfig.name)
-          bin: isStaging ? "Folo Staging" : "Folo",
+          name: linuxName,
+          productName: appName,
+          bin: linuxName,
           genericName: "RSS Reader",
           description: "Follow everything in one place",
           maintainer: "Guyungy",
@@ -255,7 +257,7 @@ const config: ForgeConfig = {
           categories: ["Network", "News"],
           section: "web",
           icon: isStaging ? "resources/icon-staging.png" : "resources/icon-local.png",
-          mimeType: ["x-scheme-handler/folo", "x-scheme-handler/follow"],
+          mimeType: [`x-scheme-handler/${LOCAL_APP_PROTOCOL}`],
         },
       },
       ["linux"],
@@ -285,7 +287,7 @@ const config: ForgeConfig = {
         ]
       : [
           new MakerSquirrel({
-            name: "Folo",
+            name: isStaging ? `${LOCAL_APP_NAME}Staging` : LOCAL_APP_NAME,
             setupIcon: isStaging ? "resources/icon-staging.ico" : "resources/icon.ico",
             iconUrl: "https://app.folo.is/favicon.ico",
           }),

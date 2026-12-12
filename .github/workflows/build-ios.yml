@@ -27,6 +27,7 @@ jobs:
   check-runner:
     if: >-
       github.secret_source != 'None' &&
+      (github.repository != 'Guyungy/FoLocal' || github.event_name == 'workflow_dispatch' || vars.ENABLE_MOBILE_BUILDS == 'true') &&
       (
         github.event_name != 'push' ||
         !(

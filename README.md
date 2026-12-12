@@ -104,6 +104,10 @@ SHA-256 校验值。
 推送到 `dev` 会运行自动检查和桌面构建。分支项目默认跳过面向上游站点的 Cloudflare 部署。
 如需自行部署，请先调整目标域名和凭据，再将仓库变量 `ENABLE_CLOUDFLARE_DEPLOY` 设为 `true`。
 
+FoLocal 默认保留移动端类型检查，修改共享锁文件不会自动打包 Android 和 iOS。
+如需打包，请先配置 Expo 项目、签名凭据和仓库密钥 `EXPO_TOKEN`，再从 Actions 手动运行
+`Build Android` 或 `Build iOS`。将仓库变量 `ENABLE_MOBILE_BUILDS` 设为 `true` 可开启自动打包。
+
 ```bash
 # 安装依赖
 pnpm install --frozen-lockfile
