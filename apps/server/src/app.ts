@@ -96,6 +96,12 @@ const feedFromRow = (row: Record<string, unknown>): Feed & { type: "feed" } => (
   lastRefreshedAt: (row.last_refreshed_at as string | null) ?? null,
 })
 
+const joinedFeedColumns = `f.id f_id, f.url f_url, f.title f_title, f.description f_description,
+  f.image f_image, f.site_url f_site_url, f.owner_user_id f_owner_user_id, f.error_at f_error_at,
+  f.error_message f_error_message, f.subscription_count f_subscription_count,
+  f.updates_per_week f_updates_per_week, f.latest_entry_published_at f_latest_entry_published_at,
+  f.last_refreshed_at f_last_refreshed_at`
+
 const feedFromJoinedRow = (row: Record<string, unknown>) =>
   feedFromRow({
     id: row.f_id,
@@ -113,12 +119,13 @@ const feedFromJoinedRow = (row: Record<string, unknown>) =>
     last_refreshed_at: row.f_last_refreshed_at,
   })
 
-const entryFromRow = (row: Record<string, unknown>): Entry => ({
+const entryListColumns = `e.id, e.feed_id, e.title, e.url, e.description, e.guid, e.author,
+  e.inserted_at, e.published_at, e.media, e.categories, e.attachments, e.extra, e.language`
+
+const entryListItemFromRow = (row: Record<string, unknown>): Omit<Entry, "content" | "feedId"> => ({
   id: String(row.id),
-  feedId: String(row.feed_id),
   title: row.title as string | null,
   url: row.url as string | null,
-  content: (row.content ?? row.description) as string | null,
   description: row.description as string | null,
   guid: String(row.guid),
   author: row.author as string | null,
@@ -130,11 +137,6 @@ const entryFromRow = (row: Record<string, unknown>): Entry => ({
   extra: jsonValue<Record<string, unknown>>(row.extra as string | null),
   language: row.language as string | null,
 })
-
-const stripContent = (entry: Entry) => {
-  const { content: _content, feedId: _feedId, ...rest } = entry
-  return rest
-}
 
 app.use("*", async (c, next) => {
   c.set("userId", "local-user")
@@ -554,7 +556,9 @@ app.get("/feeds", async (c) => {
     ? Math.max(0, Math.min(requestedLimit, 100))
     : 20
   const entries = db
-    .prepare("SELECT * FROM entries WHERE feed_id = ? ORDER BY published_at DESC, id DESC LIMIT ?")
+    .prepare(
+      `SELECT ${entryListColumns} FROM entries e WHERE feed_id = ? ORDER BY published_at DESC, id DESC LIMIT ?`,
+    )
     .all(String(row.id), entriesLimit) as Record<string, unknown>[]
   const subscription = db
     .prepare("SELECT * FROM subscriptions WHERE user_id = ? AND feed_id = ?")
@@ -562,7 +566,7 @@ app.get("/feeds", async (c) => {
   return c.json(
     ok({
       feed: feedFromRow(row),
-      entries: entries.map(entryFromRow).map(stripContent),
+      entries: entries.map(entryListItemFromRow),
       subscription: subscription ? subscriptionFromRow(subscription) : undefined,
       readCount: 0,
       subscriptionCount: Number(row.subscription_count),
@@ -627,11 +631,7 @@ app.get("/subscriptions", (c) => {
   const view = c.req.query("view")
   const rows = db
     .prepare(
-      `SELECT s.*, f.id f_id, f.url f_url, f.title f_title, f.description f_description,
-    f.image f_image, f.site_url f_site_url, f.owner_user_id f_owner_user_id, f.error_at f_error_at,
-    f.error_message f_error_message, f.subscription_count f_subscription_count,
-    f.updates_per_week f_updates_per_week, f.latest_entry_published_at f_latest_entry_published_at,
-    f.last_refreshed_at f_last_refreshed_at
+      `SELECT s.*, ${joinedFeedColumns}
     FROM subscriptions s JOIN feeds f ON f.id=s.feed_id WHERE s.user_id=? ${view === undefined ? "" : "AND s.view=?"} ORDER BY s.created_at DESC`,
     )
     .all(...(view === undefined ? [c.get("userId")] : [c.get("userId"), Number(view)])) as Record<
@@ -793,6 +793,7 @@ app.post("/entries", async (c) => {
   const cursorTime = cursorSeparator > 0 ? cursorValue!.slice(0, cursorSeparator) : cursorValue
   const cursorId = cursorSeparator > 0 ? cursorValue!.slice(cursorSeparator + 1) : null
   const cursorColumn = body.isCollection ? "c.created_at" : "e.published_at"
+  const idColumn = body.isCollection ? "c.entry_id" : "e.id"
   if (body.feedId) {
     clauses.push("e.feed_id=?")
     values.push(body.feedId)
@@ -807,14 +808,11 @@ app.post("/entries", async (c) => {
   }
   if (body.read !== undefined)
     clauses.push(body.read ? "r.entry_id IS NOT NULL" : "r.entry_id IS NULL")
-  if (body.isCollection) clauses.push("c.entry_id IS NOT NULL")
   if (cursorTime) {
     const comparison = sortOrder === "ASC" ? ">" : "<"
     if (cursorId) {
-      clauses.push(
-        `(${cursorColumn} ${comparison} ? OR (${cursorColumn} = ? AND e.id ${comparison} ?))`,
-      )
-      values.push(cursorTime, cursorTime, cursorId)
+      clauses.push(`(${cursorColumn}, ${idColumn}) ${comparison} (?, ?)`)
+      values.push(cursorTime, cursorId)
     } else {
       clauses.push(`${cursorColumn} ${comparison} ?`)
       values.push(cursorTime)
@@ -822,50 +820,43 @@ app.post("/entries", async (c) => {
   }
   const requestedLimit = Number.isInteger(body.limit) ? body.limit! : 20
   values.push(Math.max(1, Math.min(requestedLimit, 100)))
+  // CROSS JOIN keeps SQLite from scanning subscriptions first and sorting the entire timeline.
+  const joins = body.isCollection
+    ? `JOIN collections c ON c.entry_id=e.id
+       LEFT JOIN reads r ON r.entry_id=e.id AND r.user_id=c.user_id`
+    : `CROSS JOIN subscriptions s ON s.feed_id=e.feed_id
+       LEFT JOIN reads r ON r.entry_id=e.id AND r.user_id=s.user_id
+       LEFT JOIN collections c ON c.entry_id=e.id AND c.user_id=s.user_id`
+  // Sort only indexed keys across feeds. Load article and feed metadata for the final page.
   const rows = db
     .prepare(
-      `SELECT e.*, r.entry_id read_id, c.created_at collection_created,
-    f.id f_id,f.url f_url,f.title f_title,f.description f_description,f.image f_image,
-    f.site_url f_site_url,f.owner_user_id f_owner_user_id,f.error_at f_error_at,
-    f.error_message f_error_message,f.subscription_count f_subscription_count,
-    f.updates_per_week f_updates_per_week,f.latest_entry_published_at f_latest_entry_published_at,
-    f.last_refreshed_at f_last_refreshed_at,
-    e.id entry_id,e.url entry_url,e.title entry_title,e.description entry_description,e.feed_id entry_feed_id
-    FROM entries e JOIN feeds f ON f.id=e.feed_id
-    ${
-      body.isCollection
-        ? "JOIN collections c ON c.entry_id=e.id LEFT JOIN subscriptions s ON s.feed_id=e.feed_id AND s.user_id=c.user_id LEFT JOIN reads r ON r.entry_id=e.id AND r.user_id=c.user_id"
-        : "JOIN subscriptions s ON s.feed_id=e.feed_id LEFT JOIN reads r ON r.entry_id=e.id AND r.user_id=s.user_id LEFT JOIN collections c ON c.entry_id=e.id AND c.user_id=s.user_id"
-    }
-    WHERE ${clauses.join(" AND ")} ORDER BY ${cursorColumn} ${sortOrder}, e.id ${sortOrder} LIMIT ?`,
+      `WITH page AS MATERIALIZED (
+         SELECT ${idColumn} id, ${cursorColumn} sort_time, r.entry_id read_id, c.created_at collection_created
+         FROM entries e ${joins}
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY ${cursorColumn} ${sortOrder}, ${idColumn} ${sortOrder} LIMIT ?
+       )
+       SELECT ${entryListColumns}, ${joinedFeedColumns}, page.read_id, page.collection_created
+       FROM page JOIN entries e ON e.id=page.id JOIN feeds f ON f.id=e.feed_id
+       ORDER BY page.sort_time ${sortOrder}, page.id ${sortOrder}`,
     )
     .all(...values) as Record<string, unknown>[]
   const lastRow = rows.at(-1)
   return c.json({
     nextCursor: lastRow
-      ? `${body.isCollection ? lastRow.collection_created : lastRow.published_at}|${lastRow.entry_id}`
+      ? `${body.isCollection ? lastRow.collection_created : lastRow.published_at}|${lastRow.id}`
       : null,
     ...ok(
-      rows.map((row) => {
-        const entry = entryFromRow({
-          ...row,
-          id: row.entry_id,
-          url: row.entry_url,
-          title: row.entry_title,
-          description: row.entry_description,
-          feed_id: row.entry_feed_id,
-        })
-        return {
-          read: Boolean(row.read_id),
-          view: 0,
-          from: [String(row.entry_feed_id)],
-          feeds: feedFromJoinedRow(row),
-          entries: stripContent(entry),
-          collections: row.collection_created
-            ? { createdAt: String(row.collection_created) }
-            : undefined,
-        }
-      }),
+      rows.map((row) => ({
+        read: Boolean(row.read_id),
+        view: 0,
+        from: [String(row.feed_id)],
+        feeds: feedFromJoinedRow(row),
+        entries: entryListItemFromRow(row),
+        collections: row.collection_created
+          ? { createdAt: String(row.collection_created) }
+          : undefined,
+      })),
     ),
   })
 })
@@ -873,26 +864,13 @@ app.post("/entries", async (c) => {
 app.get("/entries", (c) => {
   const row = db
     .prepare(
-      `SELECT e.*,f.id f_id,f.url f_url,f.title f_title,f.description f_description,
-    f.image f_image,f.site_url f_site_url,f.owner_user_id f_owner_user_id,f.error_at f_error_at,
-    f.error_message f_error_message,f.subscription_count f_subscription_count,
-    f.updates_per_week f_updates_per_week,f.latest_entry_published_at f_latest_entry_published_at,
-    f.last_refreshed_at f_last_refreshed_at,
-    e.id entry_id,e.url entry_url,e.title entry_title,e.description entry_description,e.feed_id entry_feed_id
-    FROM entries e JOIN feeds f ON f.id=e.feed_id WHERE e.id=?`,
+      `SELECT ${entryListColumns}, e.content, ${joinedFeedColumns}
+       FROM entries e JOIN feeds f ON f.id=e.feed_id WHERE e.id=?`,
     )
     .get(c.req.query("id") ?? "") as Record<string, unknown> | undefined
   if (!row) return c.json(ok(null))
-  const entry = entryFromRow({
-    ...row,
-    id: row.entry_id,
-    url: row.entry_url,
-    title: row.entry_title,
-    description: row.entry_description,
-    feed_id: row.entry_feed_id,
-  })
-  const { feedId: _feedId, ...entryPayload } = entry
-  return c.json(ok({ feeds: feedFromJoinedRow(row), entries: entryPayload }))
+  const entries = { ...entryListItemFromRow(row), content: row.content ?? row.description }
+  return c.json(ok({ feeds: feedFromJoinedRow(row), entries }))
 })
 
 app.get("/entries/readability", (c) => {
@@ -951,49 +929,73 @@ app.post("/reads/all", async (c) => {
     insertedBefore?: number
     excludePrivate?: boolean
   }>()
-  const clauses = ["s.user_id=?"]
-  const values: DBValue[] = [c.get("userId")]
-  const explicitlyScopedFeeds = Boolean(body.feedId || body.feedIdList?.length)
+  // Never expand an explicitly empty or malformed selection to every subscription.
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    "inboxId" in body ||
+    "listId" in body ||
+    (body.view !== undefined && !Number.isInteger(body.view)) ||
+    [body.startTime, body.endTime, body.insertedBefore].some(
+      (value) =>
+        value !== undefined && (!Number.isFinite(value) || Number.isNaN(new Date(value).getTime())),
+    ) ||
+    (body.feedId !== undefined && (typeof body.feedId !== "string" || !body.feedId.trim())) ||
+    (body.feedIdList !== undefined &&
+      (!Array.isArray(body.feedIdList) ||
+        body.feedIdList.some((id) => typeof id !== "string" || !id.trim())))
+  )
+    return c.json({ code: 400, message: "Invalid feed selection" }, 400)
+  if (body.feedIdList?.length === 0) return c.json(ok({ read: {} }))
+
+  const userId = c.get("userId")
+  const clauses = ["user_id=?"]
+  const values: DBValue[] = [userId]
   if (body.feedId) {
-    clauses.push("e.feed_id=?")
+    clauses.push("feed_id=?")
     values.push(body.feedId)
   }
-  if (body.feedIdList?.length) {
-    clauses.push(`e.feed_id IN (${body.feedIdList.map(() => "?").join(",")})`)
+  if (body.feedIdList) {
+    clauses.push(`feed_id IN (${body.feedIdList.map(() => "?").join(",")})`)
     values.push(...body.feedIdList)
   }
   if (body.view !== undefined) {
-    clauses.push("s.view=?")
+    clauses.push("view=?")
     values.push(body.view)
   }
-  if (body.excludePrivate) clauses.push("s.is_private=0")
-  if (!explicitlyScopedFeeds) clauses.push("COALESCE(s.hide_from_timeline,0)=0")
+  if (body.excludePrivate) clauses.push("is_private=0")
+  if (!body.feedId && !body.feedIdList) clauses.push("COALESCE(hide_from_timeline,0)=0")
+  const entryClauses = ["e.feed_id=?"]
+  const times: string[] = []
   if (Number.isFinite(body.startTime)) {
-    clauses.push("e.published_at>=?")
-    values.push(new Date(body.startTime!).toISOString())
+    entryClauses.push("e.published_at>=?")
+    times.push(new Date(body.startTime!).toISOString())
   }
   if (Number.isFinite(body.endTime)) {
-    clauses.push("e.published_at<=?")
-    values.push(new Date(body.endTime!).toISOString())
+    entryClauses.push("e.published_at<=?")
+    times.push(new Date(body.endTime!).toISOString())
   }
   if (Number.isFinite(body.insertedBefore)) {
-    clauses.push("e.inserted_at<?")
-    values.push(new Date(body.insertedBefore!).toISOString())
+    entryClauses.push("e.inserted_at<?")
+    times.push(new Date(body.insertedBefore!).toISOString())
   }
-  const rows = db
-    .prepare(
-      `SELECT e.id,e.feed_id FROM entries e JOIN subscriptions s ON s.feed_id=e.feed_id WHERE ${clauses.join(" AND ")}`,
-    )
-    .all(...values) as { id: string; feed_id: string }[]
-  const stmt = db.prepare("INSERT OR IGNORE INTO reads VALUES (?,?,?)")
-  const counts: Record<string, number> = {}
+  // One statement per feed preserves per-feed counts without copying all entry IDs into JS.
+  const feeds = db.prepare(`SELECT feed_id FROM subscriptions WHERE ${clauses.join(" AND ")}`)
+  const mark = db.prepare(
+    `INSERT INTO reads(user_id,entry_id,read_at)
+     SELECT ?,e.id,? FROM entries e WHERE ${entryClauses.join(" AND ")}
+     AND NOT EXISTS (SELECT 1 FROM reads WHERE user_id=? AND entry_id=e.id)`,
+  )
+  const counts: Record<string, number> = Object.create(null)
   const readAt = new Date().toISOString()
-  db.transaction(() =>
-    rows.forEach((row) => {
-      if (stmt.run(c.get("userId"), row.id, readAt).changes)
-        counts[row.feed_id] = (counts[row.feed_id] ?? 0) + 1
-    }),
-  )()
+  db.transaction(() => {
+    for (const row of feeds.all(...values)) {
+      const id = String(row.feed_id)
+      const { changes } = mark.run(userId, readAt, id, ...times, userId)
+      if (changes) counts[id] = Number(changes)
+    }
+  })()
   return c.json(ok({ read: counts }))
 })
 
@@ -1076,27 +1078,56 @@ app.post("/subscriptions/import", async (c) => {
   const parsedErrorItems: { url: string; title: null }[] = []
   const userId = c.get("userId")
 
-  for (const { url, view, category, title } of subscriptions) {
-    const existing = db
-      .prepare(
-        "SELECT f.id FROM feeds f JOIN subscriptions s ON s.feed_id=f.id WHERE s.user_id=? AND f.url=?",
-      )
-      .get(userId, url.trim()) as { id: string } | undefined
-    if (existing) {
-      conflictItems.push({ id: existing.id, url, title: null })
-      continue
-    }
-    try {
-      const { feed } = await refreshFeed(url)
-      db.prepare(
-        `INSERT INTO subscriptions VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?) ON CONFLICT(user_id,feed_id) DO NOTHING`,
-      ).run(crypto.randomUUID(), userId, feed.id, view, category, title, new Date().toISOString())
-      db.prepare(
-        "UPDATE feeds SET subscription_count=(SELECT COUNT(*) FROM subscriptions WHERE feed_id=?) WHERE id=?",
-      ).run(feed.id, feed.id)
-      successfulItems.push({ id: feed.id, url: feed.url, title: feed.title })
-    } catch {
-      parsedErrorItems.push({ url, title: null })
+  const existing = db.prepare(
+    "SELECT f.id FROM feeds f JOIN subscriptions s ON s.feed_id=f.id WHERE s.user_id=? AND f.url=?",
+  )
+  const add = db.prepare(
+    "INSERT INTO subscriptions VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?) ON CONFLICT(user_id,feed_id) DO NOTHING",
+  )
+  const updateCount = db.prepare(
+    "UPDATE feeds SET subscription_count=(SELECT COUNT(*) FROM subscriptions WHERE feed_id=?) WHERE id=?",
+  )
+  // Fetch in small batches, then commit in selection order. Never hold a transaction across I/O.
+  const batchSize = 3
+  for (let offset = 0; offset < subscriptions.length; offset += batchSize) {
+    const batch = subscriptions.slice(offset, offset + batchSize)
+    const results = await Promise.allSettled(
+      batch.map(async ({ url }) => {
+        const row = existing.get(userId, url)
+        if (row) return { existingId: String(row.id) }
+        return { feed: (await refreshFeed(url)).feed }
+      }),
+    )
+    for (const [index, result] of results.entries()) {
+      const { url, view, category, title } = batch[index]!
+      if (result.status === "rejected") {
+        parsedErrorItems.push({ url, title: null })
+        continue
+      }
+      if (result.value.existingId !== undefined) {
+        conflictItems.push({ id: result.value.existingId, url, title: null })
+        continue
+      }
+      const { feed } = result.value
+      try {
+        const inserted = db.transaction(() => {
+          const { changes } = add.run(
+            crypto.randomUUID(),
+            userId,
+            feed.id,
+            view,
+            category,
+            title,
+            new Date().toISOString(),
+          )
+          if (changes) updateCount.run(feed.id, feed.id)
+          return changes
+        })()
+        if (inserted) successfulItems.push({ id: feed.id, url: feed.url, title: feed.title })
+        else conflictItems.push({ id: feed.id, url, title: null })
+      } catch {
+        parsedErrorItems.push({ url, title: null })
+      }
     }
   }
 

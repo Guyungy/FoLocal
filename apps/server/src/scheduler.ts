@@ -25,6 +25,9 @@ export interface RefreshRunState extends RefreshRunResult {
 }
 let running: Promise<RefreshRunResult> | null = null
 let lastRun: RefreshRunResult | null = null
+// A renderer may miss several completed sweeps between polls, including a later 304-only sweep.
+let entryRevision = 0
+export const getEntryRevision = () => entryRevision
 let currentRun: RefreshRunResult | null = null
 let timer: ReturnType<typeof setInterval> | null = null
 let startupTimer: ReturnType<typeof setTimeout> | null = null
@@ -77,11 +80,14 @@ export const dueFeedIds = (intervalMinutes: number) => {
 }
 const recordAttempt = (feedId: string, durationMs: number, error?: unknown) => {
   const now = new Date().toISOString()
-  const previous = db
-    .prepare("SELECT failures FROM feed_refresh_state WHERE feed_id=?")
-    .get(feedId) as { failures: number } | undefined
   const kind = error === undefined ? null : classifyFeedError(error)
-  const failures = kind === null ? 0 : (previous?.failures ?? 0) + (kind === "offline" ? 0 : 1)
+  let failures = 0
+  if (kind) {
+    const previous = db
+      .prepare("SELECT failures FROM feed_refresh_state WHERE feed_id=?")
+      .get(feedId) as { failures: number } | undefined
+    failures = (previous?.failures ?? 0) + (kind === "offline" ? 0 : 1)
+  }
   const delayMinutes =
     kind === "offline"
       ? 1
@@ -93,17 +99,19 @@ const recordAttempt = (feedId: string, durationMs: number, error?: unknown) => {
             ? Math.min(24 * 60, 5 * 2 ** Math.min(failures - 1, 9))
             : Math.max(1, getRefreshIntervalMinutes())
   const next = new Date(Date.now() + delayMinutes * 60_000).toISOString()
-  db.prepare(
-    `INSERT INTO feed_refresh_state(feed_id,failures,last_attempt_at,next_attempt_at,error_kind,last_duration_ms)
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO feed_refresh_state(feed_id,failures,last_attempt_at,next_attempt_at,error_kind,last_duration_ms)
     VALUES(?,?,?,?,?,?) ON CONFLICT(feed_id) DO UPDATE SET failures=excluded.failures,
     last_attempt_at=excluded.last_attempt_at,next_attempt_at=excluded.next_attempt_at,
     error_kind=excluded.error_kind,last_duration_ms=excluded.last_duration_ms`,
-  ).run(feedId, failures, now, next, kind, durationMs)
-  db.prepare("UPDATE feeds SET error_at=?,error_message=? WHERE id=?").run(
-    kind ? now : null,
-    kind ? describeNetworkError(error) : null,
-    feedId,
-  )
+    ).run(feedId, failures, now, next, kind, durationMs)
+    db.prepare("UPDATE feeds SET error_at=?,error_message=? WHERE id=?").run(
+      kind ? now : null,
+      kind ? describeNetworkError(error) : null,
+      feedId,
+    )
+  })()
 }
 
 export const runRefreshSweep = (feedIds: string[]): Promise<RefreshRunResult> => {
@@ -134,6 +142,7 @@ export const runRefreshSweep = (feedIds: string[]): Promise<RefreshRunResult> =>
       const state = currentRun!
       const results = outcomes
       let offlineDetected = false
+      let entriesChanged = false
       const worker = async () => {
         while (queue.length && !offlineDetected) {
           const id = queue.shift()!
@@ -143,6 +152,7 @@ export const runRefreshSweep = (feedIds: string[]): Promise<RefreshRunResult> =>
           try {
             if (row) {
               const result = await refreshFeed(row.url, { conditional: true })
+              if (result.entriesChanged) entriesChanged = true
               results.set(id, { notModified: !!result.notModified })
               if (result.notModified) state.notModified++
               // A subscription may be removed while its request is in flight.
@@ -164,6 +174,7 @@ export const runRefreshSweep = (feedIds: string[]): Promise<RefreshRunResult> =>
         }
       }
       await Promise.all(Array.from({ length: CONCURRENCY }, worker))
+      if (entriesChanged) entryRevision++
       state.finishedAt = new Date().toISOString()
       state.durationMs = Date.now() - Date.parse(state.startedAt)
       state.deferred = queue.length
@@ -237,7 +248,7 @@ export const stopRefreshScheduler = () => {
   networkPreviouslyOffline = true
 }
 export const getRefreshStatus = (): RefreshRunState | null => {
-  const state = currentRun ?? lastRun ?? getRefreshHistory()[0]
+  const state = currentRun ?? lastRun ?? getRefreshHistory(1)[0]
   return state ? { ...state, running: running !== null } : null
 }
 export const isRefreshRunning = () => running !== null

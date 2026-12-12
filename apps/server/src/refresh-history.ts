@@ -1,9 +1,9 @@
 import { db } from "./db.js"
 import type { RefreshRunResult } from "./scheduler.js"
 
-export const getRefreshHistory = (): RefreshRunResult[] =>
+export const getRefreshHistory = (limit = 50): RefreshRunResult[] =>
   (
-    db.prepare("SELECT result FROM refresh_runs ORDER BY id DESC LIMIT 50").all() as {
+    db.prepare("SELECT result FROM refresh_runs ORDER BY id DESC LIMIT ?").all(limit) as {
       result: string
     }[]
   ).map((row) => JSON.parse(row.result) as RefreshRunResult)

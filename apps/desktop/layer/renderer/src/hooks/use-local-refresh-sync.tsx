@@ -12,23 +12,31 @@ import { invalidateAfterRefresh, useRefreshStatusQuery } from "~/queries/feed"
 export const LocalRefreshSync = () => {
   const queryClient = useQueryClient()
   const { data } = useRefreshStatusQuery()
-  const lastHandledRef = useRef<string | null | undefined>(undefined)
+  const lastHandledRef = useRef<{ revision?: number; finishedAt: string | null } | undefined>(
+    undefined,
+  )
   const finishedAt = data === undefined ? undefined : (data.lastRun?.finishedAt ?? null)
+  const revision = data?.entryRevision
 
   useEffect(() => {
     if (finishedAt === undefined) return
-    if (lastHandledRef.current === undefined) {
-      // The first valid status establishes the baseline, including no completed run.
-      lastHandledRef.current = finishedAt
+    const previous = lastHandledRef.current
+    lastHandledRef.current = { revision, finishedAt }
+    if (!previous) return
+
+    // Older backends expose only the completion time. Newer ones track actual entry writes.
+    const completed = finishedAt && previous.finishedAt !== finishedAt
+    const changed = revision === undefined ? completed : previous.revision !== revision
+    if (!changed) {
+      // Feed metadata and errors can change even when no articles were written.
+      if (completed) void queryClient.invalidateQueries({ queryKey: ["feed"] })
       return
     }
-    if (!finishedAt || lastHandledRef.current === finishedAt) return
-    lastHandledRef.current = finishedAt
-    appLog(`Background refresh finished, invalidating entries (${finishedAt})`)
+    appLog(`Background refresh changed entries (${revision})`)
     void invalidateAfterRefresh(queryClient).catch((error) => {
       appLog("Background refresh invalidation failed", error)
     })
-  }, [finishedAt, queryClient])
+  }, [finishedAt, revision, queryClient])
 
   return null
 }

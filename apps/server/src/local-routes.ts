@@ -3,6 +3,7 @@ import { Hono } from "hono"
 import { db } from "./db.js"
 import { getRefreshHistory } from "./refresh-history.js"
 import {
+  getEntryRevision,
   getRefreshIntervalMinutes,
   getRefreshStatus,
   isRefreshRunning,
@@ -15,6 +16,7 @@ const ok = <T>(data: T) => ({ code: 0 as const, data })
 localRoutes.get("/local/refresh-status", (c) =>
   c.json(
     ok({
+      entryRevision: getEntryRevision(),
       intervalMinutes: getRefreshIntervalMinutes(),
       lastRun: getRefreshStatus(),
       running: isRefreshRunning(),

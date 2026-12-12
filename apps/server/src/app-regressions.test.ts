@@ -63,6 +63,68 @@ afterAll(() => {
 })
 
 describe("local release regressions", () => {
+  it("keeps empty or invalid mark-read selections from changing unrelated subscriptions", async () => {
+    seed()
+    expect(await (await post("/reads/all", { feedIdList: [] })).json()).toMatchObject({
+      data: { read: {} },
+    })
+    for (const body of [
+      null,
+      [],
+      { listId: "missing" },
+      { inboxId: "missing" },
+      { endTime: "bad" },
+      { feedId: "" },
+      { feedIdList: null },
+      { feedIdList: [42] },
+    ]) {
+      expect((await post("/reads/all", body)).status).toBe(400)
+    }
+    expect(db.prepare("SELECT * FROM reads").all()).toEqual([])
+  })
+
+  it("counts only newly read entries and retains previous read dates across repeated requests", async () => {
+    seed()
+    db.exec(`
+      INSERT INTO entries (id,feed_id,guid,inserted_at,published_at) VALUES
+        ('before','fixture-feed','b','2025','2025'),
+        ('old','fixture-feed','o','2025','2025');
+      INSERT INTO reads VALUES ('local-user','old','2025');
+      INSERT INTO reads VALUES ('another-user','before','2025');
+    `)
+    const body = { feedIdList: ["fixture-feed", "fixture-feed"], insertedBefore: Date.parse(now) }
+    const first = await post("/reads/all", body)
+    expect(await first.json()).toEqual({ code: 0, data: { read: { "fixture-feed": 1 } } })
+    const second = await post("/reads/all", body)
+    expect(await second.json()).toEqual({ code: 0, data: { read: {} } })
+    expect(db.prepare("SELECT read_at FROM reads WHERE entry_id='old'").get()).toEqual({
+      read_at: "2025",
+    })
+    expect(await (await app.request("/reads")).json()).toMatchObject({
+      data: { "fixture-feed": 1 },
+    })
+  })
+
+  it("advances the refresh revision only for committed entry changes", async () => {
+    seed()
+    const revision = async () => {
+      const status = await app.request("/local/refresh-status")
+      return (await status.json()).data.entryRevision as number
+    }
+    const before = await revision()
+    const xml = rss("<item><guid>new</guid><title>New</title></item>")
+    fetchMock
+      .mockResolvedValueOnce(new Response(xml))
+      .mockResolvedValueOnce(new Response(xml, { headers: { etag: '"same"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }))
+      .mockResolvedValueOnce(new Response(xml.replace("New", "Edited")))
+    for (const expected of [1, 1, 1, 2]) {
+      const result = await post("/feeds/refresh", { ids: ["fixture-feed"] })
+      expect(await result.json()).toMatchObject({ data: { completed: 1, failed: 0 } })
+      expect(await revision()).toBe(before + expected)
+    }
+  })
+
   it("keeps diagnostic routes scoped and exposes persisted batch history", async () => {
     seed()
     fetchMock.mockResolvedValue(new Response(null, { status: 410 }))
@@ -93,6 +155,86 @@ describe("local release regressions", () => {
       ).status,
     ).toBe(404)
   })
+  it("keeps previews and timeline metadata consistent while loading content only in detail", async () => {
+    seed()
+    db.prepare(
+      "UPDATE entries SET title=?, description=?, url=?, media=?, categories=?, attachments=?, extra=?, language=? WHERE id=?",
+    ).run(
+      "Article",
+      "Short description",
+      "https://fixture.test/article",
+      '[{"type":"photo"}]',
+      '["news"]',
+      '[{"type":"audio"}]',
+      '{"source":"rss"}',
+      "en",
+      "fixture-entry",
+    )
+    const list = await (await post("/entries", {})).json()
+    const preview = await (await app.request("/feeds?id=fixture-feed")).json()
+    const item = list.data[0]
+    expect(item.from).toEqual(["fixture-feed"])
+    expect(item.feeds).toEqual(preview.data.feed)
+    expect(item.entries).toEqual({
+      id: "fixture-entry",
+      title: "Article",
+      url: "https://fixture.test/article",
+      description: "Short description",
+      guid: "fixture-guid",
+      author: null,
+      insertedAt: now,
+      publishedAt: now,
+      media: [{ type: "photo" }],
+      categories: ["news"],
+      attachments: [{ type: "audio" }],
+      extra: { source: "rss" },
+      language: "en",
+    })
+    expect(preview.data.entries).toEqual([item.entries])
+    const detail = async () => (await (await app.request("/entries?id=fixture-entry")).json()).data
+    expect(await detail()).toEqual({
+      feeds: item.feeds,
+      entries: { ...item.entries, content: "Original content." },
+    })
+    db.prepare("UPDATE entries SET content=NULL WHERE id=?").run("fixture-entry")
+    expect((await detail()).entries.content).toBe("Short description")
+  })
+
+  it("paginates across subscribed feeds and filters read entries before limiting", async () => {
+    seed()
+    db.exec(`
+      INSERT INTO feeds (id,url,updated_at) VALUES ('second','https://second.test','2026'), ('other','https://other.test','2026');
+      INSERT INTO subscriptions (id,user_id,feed_id,created_at) VALUES ('sub2','local-user','second','2026');
+      INSERT INTO entries (id,feed_id,guid,inserted_at,published_at) VALUES
+        ('newest','other','a','2026','2026-09-15T00:00:00.000Z'),
+        ('read','second','b','2026','2026-09-14T00:00:00.000Z'),
+        ('unread','second','c','2026','2026-09-13T00:00:00.000Z');
+      INSERT INTO reads VALUES ('local-user','read','2026');
+    `)
+    const first = await (await post("/entries", { read: false, limit: 1 })).json()
+    expect(first.data).toMatchObject([{ entries: { id: "unread" }, from: ["second"] }])
+    const second = await post("/entries", { read: false, publishedAfter: first.nextCursor })
+    expect((await second.json()).data).toMatchObject([{ entries: { id: "fixture-entry" } }])
+  })
+
+  it("keeps folder pagination stable across feeds with tied timestamps", async () => {
+    seed()
+    db.exec(`
+      INSERT INTO feeds (id,url,updated_at) VALUES ('second','https://second.test','2026'), ('other','https://other.test','2026');
+      INSERT INTO subscriptions (id,user_id,feed_id,created_at) VALUES ('sub2','local-user','second','2026'), ('sub3','local-user','other','2026');
+    `)
+    for (const feed of ["second", "other"]) {
+      db.prepare(
+        "INSERT INTO entries (id,feed_id,guid,inserted_at,published_at) VALUES (?,?,?,?,?)",
+      ).run(feed, feed, feed, now, now)
+    }
+    const filter = { feedIdList: ["fixture-feed", "second"], limit: 1 }
+    const first = await (await post("/entries", filter)).json()
+    expect(first.data).toMatchObject([{ entries: { id: "second" } }])
+    const next = await post("/entries", { ...filter, publishedAfter: first.nextCursor })
+    expect((await next.json()).data).toMatchObject([{ entries: { id: "fixture-entry" } }])
+  })
+
   it.each([
     [false, "asc"],
     [false, "desc"],
@@ -282,6 +424,44 @@ describe("local release regressions", () => {
       data: { total: 0 },
     })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("bounds OPML fetch concurrency and reports successes in selection order despite failures", async () => {
+    seed()
+    const urls = Array.from({ length: 6 }, (_, index) => `https://import-${index}.test/rss`)
+    const form = new FormData()
+    form.set("items", JSON.stringify([...urls, "https://fixture.test/rss"]))
+    let active = 0
+    let peak = 0
+    let release!: () => void
+    const first = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    fetchMock.mockImplementation(async (input) => {
+      active++
+      peak = Math.max(active, peak)
+      if (input === urls[0]) await first
+      else await Promise.resolve()
+      active--
+      return input === urls[1] ? new Response(null, { status: 410 }) : new Response(rss())
+    })
+    const pending = app.request("/subscriptions/import", { method: "POST", body: form })
+    try {
+      await vi.waitFor(() => expect(peak).toBe(3))
+    } finally {
+      release()
+    }
+    const result = await (await pending).json()
+    expect(result.data).toMatchObject({
+      successfulItems: urls.filter((_, index) => index !== 1).map((url) => ({ url })),
+      conflictItems: [{ id: "fixture-feed" }],
+      parsedErrorItems: [{ url: urls[1] }],
+    })
+    expect(peak).toBe(3)
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    expect(db.prepare("SELECT COUNT(*) n FROM feeds WHERE subscription_count=1").get()).toEqual({
+      n: 5,
+    })
   })
 
   it("imports OPML metadata through the desktop text-serialized multipart payload", async () => {

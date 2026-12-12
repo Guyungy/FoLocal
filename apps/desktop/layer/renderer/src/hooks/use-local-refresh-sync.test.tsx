@@ -117,6 +117,18 @@ describe("LocalRefreshSync", () => {
     },
   )
 
+  test("skips unchanged sweeps and notices changes even when multiple polls were missed", async () => {
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries")
+    await renderStatus({ ...createStatus(null), entryRevision: 0 })
+    await renderStatus({ ...createStatus(firstCompletion), entryRevision: 0 })
+    expect(mocks.invalidateAfterRefresh).not.toHaveBeenCalled()
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith({ queryKey: ["feed"] })
+
+    await renderStatus({ ...createStatus(laterCompletion), entryRevision: 2 })
+    await renderStatus({ ...createStatus(latestCompletion), entryRevision: 2 })
+    expect(mocks.invalidateAfterRefresh).toHaveBeenCalledExactlyOnceWith(queryClient)
+  })
+
   test("ignores repeated timestamps and invalidates each later completion once", async () => {
     await renderStatus(createStatus(firstCompletion))
     await renderStatus({ ...createStatus(firstCompletion), running: true })

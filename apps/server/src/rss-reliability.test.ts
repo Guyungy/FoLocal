@@ -33,6 +33,52 @@ afterAll(() => {
   vi.unstubAllEnvs()
 })
 
+describe("refresh persistence", () => {
+  const url = "https://fixture.test/rss"
+  it("rolls back validators and earlier items when a later write fails", async () => {
+    const changed = fixture().replace("</channel>", "<item><guid>fail</guid></item></channel>")
+    fetchMock
+      .mockResolvedValueOnce(new Response(fixture(), { headers: { etag: '"v1"' } }))
+      .mockResolvedValueOnce(
+        new Response(changed.replace("Article", "Edited"), { headers: { etag: '"v2"' } }),
+      )
+      .mockResolvedValueOnce(new Response(fixture()))
+    await refreshFeed(url)
+    const original = db.prepare("SELECT * FROM feeds").get()
+    db.exec(`CREATE TEMP TRIGGER fail_write BEFORE INSERT ON entries WHEN NEW.guid='fail'
+      BEGIN SELECT RAISE(ABORT, 'write failed'); END`)
+    try {
+      vi.setSystemTime(new Date("2026-09-21T00:00:00Z"))
+      await expect(refreshFeed(url, { conditional: true })).rejects.toThrow("write failed")
+    } finally {
+      db.exec("DROP TRIGGER fail_write")
+    }
+    expect(db.prepare("SELECT * FROM feeds").get()).toEqual(original)
+    expect(db.prepare("SELECT title FROM entries").all()).toEqual([{ title: "Article" }])
+    await refreshFeed(url, { conditional: true })
+    expect(new Headers(fetchMock.mock.calls[2]?.[1]?.headers).get("if-none-match")).toBe('"v1"')
+    expect(db.prepare("SELECT etag FROM feeds").get()).toEqual({ etag: null })
+  })
+
+  it("keeps identical items without links or GUIDs stable", async () => {
+    const xml = fixture().replace("<guid>stable</guid>", "")
+    fetchMock.mockImplementation(async () => new Response(xml))
+    expect((await refreshFeed(url)).entriesChanged).toBe(true)
+    vi.setSystemTime(new Date("2026-09-21T00:00:00Z"))
+    expect((await refreshFeed(url)).entriesChanged).toBe(false)
+    expect(db.prepare("SELECT COUNT(*) n FROM entries").get()).toEqual({ n: 1 })
+  })
+
+  it("updates validators returned by a 304 without changing entries", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(fixture(), { headers: { etag: '"v1"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { etag: '"v2"' } }))
+    await refreshFeed(url)
+    expect((await refreshFeed(url, { conditional: true })).entriesChanged).toBe(false)
+    expect(db.prepare("SELECT etag FROM feeds").get()).toEqual({ etag: '"v2"' })
+  })
+})
+
 describe("feed publication dates", () => {
   it.each([
     ["週二, 1 九月 2026 12:53:00 +0000", "2026-09-01T12:53:00.000Z"],

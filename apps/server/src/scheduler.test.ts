@@ -14,20 +14,18 @@ const { db } = await import("./db.js")
 const scheduler = await import("./scheduler.js")
 const { getRefreshHistory } = await import("./refresh-history.js")
 const seed = (count: number) => {
-  for (let n = 0; n < count; n++) {
-    const id = String(n)
-    db.prepare("INSERT INTO feeds(id,url,updated_at) VALUES(?,?,?)").run(
-      id,
-      `https://feed-${id}.test/rss`,
-      new Date().toISOString(),
-    )
-    db.prepare("INSERT INTO subscriptions(id,user_id,feed_id,created_at) VALUES(?,?,?,?)").run(
-      id,
-      "local-user",
-      id,
-      new Date().toISOString(),
-    )
-  }
+  const insertFeed = db.prepare("INSERT INTO feeds(id,url,updated_at) VALUES(?,?,?)")
+  const insertSubscription = db.prepare(
+    "INSERT INTO subscriptions(id,user_id,feed_id,created_at) VALUES(?,?,?,?)",
+  )
+  const now = new Date().toISOString()
+  db.transaction(() => {
+    for (let n = 0; n < count; n++) {
+      const id = String(n)
+      insertFeed.run(id, `https://feed-${id}.test/rss`, now)
+      insertSubscription.run(id, "local-user", id, now)
+    }
+  })()
 }
 beforeEach(() => {
   vi.useFakeTimers()

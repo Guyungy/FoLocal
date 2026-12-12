@@ -42,7 +42,9 @@ db.exec(`
     published_at TEXT NOT NULL, media TEXT, categories TEXT, attachments TEXT,
     extra TEXT, language TEXT, FOREIGN KEY(feed_id) REFERENCES feeds(id) ON DELETE CASCADE
   );
-  CREATE INDEX IF NOT EXISTS entries_feed_published ON entries(feed_id, published_at DESC);
+  CREATE INDEX IF NOT EXISTS entries_feed_page ON entries(feed_id, published_at DESC, id DESC, inserted_at);
+  DROP INDEX IF EXISTS entries_feed_published;
+  CREATE INDEX IF NOT EXISTS entries_timeline ON entries(published_at DESC, id DESC, feed_id);
   CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL, feed_id TEXT NOT NULL,
     view INTEGER NOT NULL DEFAULT 0, category TEXT, title TEXT, is_private INTEGER NOT NULL DEFAULT 0,
@@ -55,11 +57,14 @@ db.exec(`
     PRIMARY KEY(user_id, entry_id),
     FOREIGN KEY(entry_id) REFERENCES entries(id) ON DELETE CASCADE
   );
+  CREATE INDEX IF NOT EXISTS reads_entry ON reads(entry_id);
   CREATE TABLE IF NOT EXISTS collections (
     user_id TEXT NOT NULL, entry_id TEXT NOT NULL, view INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
     PRIMARY KEY(user_id, entry_id),
     FOREIGN KEY(entry_id) REFERENCES entries(id) ON DELETE CASCADE
   );
+  CREATE INDEX IF NOT EXISTS collections_timeline ON collections(user_id, created_at DESC, entry_id DESC);
+  CREATE INDEX IF NOT EXISTS collections_entry ON collections(entry_id);
   CREATE TABLE IF NOT EXISTS summaries (
     entry_id TEXT NOT NULL, summary TEXT NOT NULL, readability_summary TEXT,
     created_at TEXT, language TEXT,

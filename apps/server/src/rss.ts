@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 
 import { db } from "./db.js"
 import { entryPublishedAt } from "./feed-date.js"
@@ -9,7 +9,6 @@ import { normalizeFeedImage } from "./feed-image.js"
 import { describeNetworkError, networkFetch } from "./network.js"
 import {
   candidateInstances,
-  getRouteAffinity,
   recordInstanceFailure,
   recordInstanceSuccess,
   routeFromURL,
@@ -149,6 +148,7 @@ const knownFeedFallbacks = new Map<string, string[]>([
 export interface FeedValidators {
   etag?: string | null
   lastModified?: string | null
+  instanceUrl?: string | null
 }
 
 const EMPTY_VALIDATORS: FeedValidators = {}
@@ -198,7 +198,6 @@ const fetchFeedDocument = async (requestedUrl: string, validators: FeedValidator
   // Routes are interchangeable between instances, so the feed keeps the URL the user asked for
   // even when another pool member served it. Otherwise the feed row would be re-keyed on failover.
   const identity = route === null ? null : input
-  const affinity = route === null ? null : getRouteAffinity(route)
   const candidates =
     route === null
       ? [
@@ -217,7 +216,7 @@ const fetchFeedDocument = async (requestedUrl: string, validators: FeedValidator
     const timeoutMs = instanceUrl ? INSTANCE_TIMEOUT_MS : DIRECT_TIMEOUT_MS
     // Stored validators describe what one instance last returned, so they are only safe to send
     // back to that same instance; another member would answer 200 and we would misread a 304.
-    const conditional = instanceUrl === null ? index === 0 : instanceUrl === affinity
+    const conditional = instanceUrl === null ? index === 0 : instanceUrl === validators.instanceUrl
     const startedAt = Date.now()
 
     try {
@@ -310,12 +309,17 @@ export interface RefreshFeedOptions {
 export interface RefreshFeedResult {
   feed: Feed
   notModified: boolean
+  entriesChanged: boolean
 }
 
 const readValidators = (url: string): FeedValidators => {
-  const row = db.prepare("SELECT etag, last_modified FROM feeds WHERE url = ?").get(url) as
-    { etag: string | null; last_modified: string | null } | undefined
-  return { etag: row?.etag, lastModified: row?.last_modified }
+  return (
+    (db
+      .prepare(
+        "SELECT etag, last_modified AS lastModified, source_instance_url AS instanceUrl FROM feeds WHERE url=?",
+      )
+      .get(url) as FeedValidators | undefined) ?? EMPTY_VALIDATORS
+  )
 }
 
 const feedFromStoredRow = (row: Record<string, unknown>): Feed => ({
@@ -347,8 +351,10 @@ export const refreshFeed = async (
 
   if (result.notModified) {
     db.prepare(
-      "UPDATE feeds SET last_refreshed_at=?, error_at=NULL, error_message=NULL, source_instance_url=COALESCE(?, source_instance_url) WHERE id=?",
-    ).run(refreshedAt, result.instanceUrl, feedId)
+      `UPDATE feeds SET last_refreshed_at=?, error_at=NULL, error_message=NULL,
+       etag=COALESCE(?,etag), last_modified=COALESCE(?,last_modified),
+       source_instance_url=COALESCE(?,source_instance_url) WHERE id=?`,
+    ).run(refreshedAt, result.etag, result.lastModified, result.instanceUrl, feedId)
     const row = db.prepare("SELECT * FROM feeds WHERE id=?").get(feedId) as
       Record<string, unknown> | undefined
     return {
@@ -356,6 +362,7 @@ export const refreshFeed = async (
         ? feedFromStoredRow(row)
         : { ...emptyFeed(feedId, result.contentUrl), lastRefreshedAt: refreshedAt },
       notModified: true,
+      entriesChanged: false,
     }
   }
 
@@ -379,11 +386,12 @@ export const refreshFeed = async (
     lastRefreshedAt: refreshedAt,
   }
   const now = refreshedAt
-  db.prepare(
+  const saveFeed = db.prepare(
     `INSERT INTO feeds (id,url,title,description,image,site_url,owner_user_id,error_at,error_message,subscription_count,updates_per_week,latest_entry_published_at,updated_at,last_refreshed_at,etag,last_modified,source_instance_url)
     VALUES (@id,@url,@title,@description,@image,@siteUrl,NULL,NULL,NULL,COALESCE((SELECT subscription_count FROM feeds WHERE id=@id),0),NULL,@latestEntryPublishedAt,@updatedAt,@lastRefreshedAt,@etag,@lastModified,@sourceInstanceUrl)
-    ON CONFLICT(url) DO UPDATE SET title=excluded.title,description=excluded.description,image=excluded.image,site_url=excluded.site_url,error_at=NULL,error_message=NULL,updated_at=excluded.updated_at,last_refreshed_at=excluded.last_refreshed_at,etag=COALESCE(excluded.etag,feeds.etag),last_modified=COALESCE(excluded.last_modified,feeds.last_modified),source_instance_url=COALESCE(excluded.source_instance_url,feeds.source_instance_url)`,
-  ).run({
+    ON CONFLICT(url) DO UPDATE SET title=excluded.title,description=excluded.description,image=excluded.image,site_url=excluded.site_url,error_at=NULL,error_message=NULL,updated_at=excluded.updated_at,last_refreshed_at=excluded.last_refreshed_at,etag=excluded.etag,last_modified=excluded.last_modified,source_instance_url=excluded.source_instance_url`,
+  )
+  const feedValues = {
     id: feed.id,
     url: feed.url,
     title: feed.title,
@@ -396,23 +404,28 @@ export const refreshFeed = async (
     etag: result.etag ?? null,
     lastModified: result.lastModified ?? null,
     sourceInstanceUrl: result.instanceUrl,
-  })
+  }
   const items = array(
     (rssChannel?.item ?? atomFeed?.entry) as
       Record<string, unknown> | Record<string, unknown>[] | undefined,
   )
   let latest: string | null = null
+  let entriesChanged = false
   const insert =
     db.prepare(`INSERT INTO entries (id,feed_id,title,url,content,description,guid,author,inserted_at,published_at,media,categories,attachments,extra,language)
     VALUES (@id,@feedId,@title,@url,@content,@description,@guid,@author,@insertedAt,@publishedAt,@media,@categories,@attachments,NULL,NULL)
-    ON CONFLICT(id) DO UPDATE SET title=excluded.title,url=excluded.url,content=excluded.content,description=excluded.description,author=excluded.author,published_at=excluded.published_at,categories=excluded.categories,media=COALESCE(excluded.media,entries.media),attachments=COALESCE(excluded.attachments,entries.attachments)`)
+    ON CONFLICT(id) DO UPDATE SET title=excluded.title,url=excluded.url,content=excluded.content,description=excluded.description,author=excluded.author,published_at=excluded.published_at,categories=excluded.categories,media=COALESCE(excluded.media,entries.media),attachments=COALESCE(excluded.attachments,entries.attachments)
+    WHERE (entries.title,entries.url,entries.content,entries.description,entries.author,entries.published_at,entries.categories,entries.media,entries.attachments)
+       IS NOT (excluded.title,excluded.url,excluded.content,excluded.description,excluded.author,excluded.published_at,excluded.categories,COALESCE(excluded.media,entries.media),COALESCE(excluded.attachments,entries.attachments))`)
   const existingEntryByGuid = db.prepare(
     `SELECT e.id,e.published_at FROM entries e WHERE e.feed_id=? AND e.guid=?
     ORDER BY EXISTS(SELECT 1 FROM reads r WHERE r.entry_id=e.id) DESC,
       EXISTS(SELECT 1 FROM collections c WHERE c.entry_id=e.id) DESC,
       e.inserted_at ASC LIMIT 1`,
   )
+  // Commit HTTP validators with their entries. A failed import must not make the next poll skip them.
   db.transaction(() => {
+    saveFeed.run(feedValues)
     for (const item of items) {
       const links = array(
         item.link as Record<string, unknown> | Record<string, unknown>[] | undefined,
@@ -420,7 +433,7 @@ export const refreshFeed = async (
       const itemUrl =
         text(item.link) ??
         text(links.find((link) => !link["@_rel"] || link["@_rel"] === "alternate")?.["@_href"])
-      const guid = text(item.guid ?? item.id) ?? itemUrl ?? randomUUID()
+      const guid = text(item.guid ?? item.id) || itemUrl || stableId("item", JSON.stringify(item))
       const existingEntry = existingEntryByGuid.get(feedId, guid) as
         { id: string; published_at: string } | undefined
       const publishedAt = entryPublishedAt(
@@ -431,7 +444,7 @@ export const refreshFeed = async (
       const categories = array(item.category as unknown)
         .map((category) => text(category))
         .filter((category): category is string => Boolean(category))
-      insert.run({
+      const { changes } = insert.run({
         id: existingEntry?.id ?? stableId("entry", `${feedId}:${guid}`),
         feedId,
         title: text(item.title),
@@ -445,8 +458,9 @@ export const refreshFeed = async (
         categories: categories.length ? JSON.stringify(categories) : null,
         ...entryResources(item, result.documentUrl),
       })
+      if (changes) entriesChanged = true
     }
+    db.prepare("UPDATE feeds SET latest_entry_published_at = ? WHERE id = ?").run(latest, feedId)
   })()
-  db.prepare("UPDATE feeds SET latest_entry_published_at = ? WHERE id = ?").run(latest, feedId)
-  return { feed: { ...feed, latestEntryPublishedAt: latest }, notModified: false }
+  return { feed: { ...feed, latestEntryPublishedAt: latest }, notModified: false, entriesChanged }
 }

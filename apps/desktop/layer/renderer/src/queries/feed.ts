@@ -81,6 +81,7 @@ export const invalidateAfterRefresh = async (queryClient: QueryClient) => {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ["entries"] }),
     queryClient.invalidateQueries({ queryKey: ["feed"] }),
+    queryClient.invalidateQueries({ queryKey: ["unread"] }),
   ])
 }
 
@@ -111,6 +112,7 @@ export interface LocalRefreshRun {
 }
 
 export interface LocalRefreshStatus {
+  entryRevision?: number
   intervalMinutes: number
   lastRun: LocalRefreshRun | null
   running: boolean
@@ -120,7 +122,7 @@ export interface LocalRefreshStatus {
 const batchRefresh = async (ids?: string[]) => {
   const response = await fetchFromLocalApp(
     new Request(`${env.VITE_API_URL}/feeds/refresh`, {
-      body: JSON.stringify(ids?.length ? { ids } : {}),
+      body: JSON.stringify({ ids }),
       headers: { "content-type": "application/json" },
       method: "POST",
     }),
