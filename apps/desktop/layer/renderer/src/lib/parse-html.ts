@@ -6,7 +6,6 @@ import { applySpotlightToHast, parseHtml as parseHtmlGeneral } from "@follow/uti
 import type { Element, Root } from "hast"
 import type { Components } from "hast-util-to-jsx-runtime"
 import { createElement } from "react"
-import { renderToString } from "react-dom/server"
 
 import { ShadowDOM } from "~/components/common/ShadowDOM"
 import { ShikiHighLighter } from "~/components/ui/code-highlighter"
@@ -21,7 +20,7 @@ const youtubeEmbedRegex = /^https:\/\/(?:www\.)?(?:youtube\.com|youtube-nocookie
 function markInlineImage(node?: Element) {
   for (const item of node?.children ?? []) {
     if (item.type === "element" && item.tagName === "img") {
-      ;(item.properties as any).inline = true
+      item.properties.inline = true
     }
   }
 }
@@ -107,13 +106,7 @@ export const parseHtml = (
       },
 
       p: ({ node, ref, ...props }) => {
-        if (node?.children && node.children.length !== 1) {
-          for (const item of node.children) {
-            item.type === "element" &&
-              item.tagName === "img" &&
-              ((item.properties as any).inline = true)
-          }
-        }
+        if (node && node.children.length !== 1) markInlineImage(node)
         return createElement(MarkdownP, props, props.children)
       },
       span: ({ node, ...props }) => {
@@ -177,42 +170,15 @@ export const parseHtml = (
       pre: ({ node, ...props }) => {
         if (!props.children) return null
 
-        let language = ""
-
-        let codeString = null as string | null
-        if (props.className?.includes("language-")) {
-          language = props.className.replace("language-", "")
-        }
-
-        if (typeof props.children !== "object") {
-          codeString = props.children.toString()
-        } else {
-          const propsChildren = props.children
-          const children = Array.isArray(propsChildren)
-            ? propsChildren.find((i) => i.type === "code")
-            : propsChildren
-
-          // Don't process not code block
-          if (!children) return createElement("pre", props, props.children)
-
-          if (
-            "type" in children &&
-            children.type === "code" &&
-            children.props.className?.includes("language-")
-          ) {
-            language = children.props.className.replace("language-", "")
-          }
-          const code = ("props" in children && children.props.children) || children
-          if (!code) return null
-
-          try {
-            codeString = extractCodeFromHtml(renderToString(code))
-          } catch (error) {
-            console.error("Code Block Render Error", error)
-            return createElement("pre", props, props.children)
-          }
-        }
-
+        if (!node) return createElement("pre", props, props.children)
+        const code = node.children.find(
+          (child): child is Element => child.type === "element" && child.tagName === "code",
+        )
+        const classes = code?.properties.className
+        const codeClasses = Array.isArray(classes) ? classes.join(" ") : classes
+        const language =
+          `${codeClasses ?? ""} ${props.className ?? ""}`.match(/(?:^|\s)language-(\S+)/)?.[1] ?? ""
+        const codeString = extractCodeFromHtml(code ?? node)
         if (!codeString) return createElement("pre", props, props.children)
         // Workaround for Hugo's code block
         // Code line number in Hugo will render inside <pre> tag
@@ -267,65 +233,36 @@ const Img: Components["img"] = ({ node, ...props }) => {
   )
 }
 
-export function extractCodeFromHtml(htmlString: string) {
-  const tempDiv = document.createElement("div")
-  tempDiv.innerHTML = htmlString
-
-  const hasPre = tempDiv.querySelector("pre")
-  if (!hasPre) {
-    tempDiv.innerHTML = `<pre><code>${htmlString}</code></pre>`
-  }
-
-  // 1. line break via <div />
-  const divElements = tempDiv.querySelectorAll("div")
-
-  let code = ""
-
-  if (divElements.length > 0) {
-    divElements.forEach((div) => {
-      if (!div.querySelector("div")) {
-        code += `${div.textContent}\n`
-      }
-    })
-    return code
-  }
-
-  // 2. line wrapper like <span><span>...</span></span>
-  const spanElements = tempDiv.querySelectorAll("span > span")
-
-  // 2.1 outside <span /> as a line break?
-
-  let spanAsLineBreak = false
-
-  if (tempDiv.children.length > 2) {
-    for (const node of tempDiv.children) {
-      const span = node as HTMLSpanElement
-      // 2.2 If the span has only one child and it's a line break, then span can be as a line break
-      spanAsLineBreak = span.children.length === 1 && span.childNodes.item(0).textContent === "\n"
-      if (spanAsLineBreak) break
+// Read the sanitized tree directly. Re-rendering JSX to HTML would load React's server renderer.
+export function extractCodeFromHtml(source: string | Element) {
+  const root = typeof source === "string" ? parseHtmlGeneral(source).hastTree : source
+  const lines: string[] = []
+  let nestedSpans = false
+  let hasBreak = false
+  const readText = (node: Root | Element): string => {
+    const start = lines.length
+    let text = ""
+    for (const child of node.children) {
+      if (child.type === "text") text += child.value
+      if (child.type !== "element") continue
+      if (child.tagName === "br") hasBreak = true
+      if (child.tagName === "span" && node.type === "element" && node.tagName === "span")
+        nestedSpans = true
+      text += readText(child)
     }
+    // Some publishers wrap each line in several nested divs. Count only the innermost ones.
+    if (node.type === "element" && node.tagName === "div" && start === lines.length)
+      lines.push(text)
+    return text
   }
-
-  if (!spanAsLineBreak) {
-    const usingBr = tempDiv.querySelector("br")
-    if (usingBr) {
-      spanAsLineBreak = true
-    }
-  }
-
-  if (spanElements.length > 0) {
-    for (const node of tempDiv.children) {
-      if (spanAsLineBreak) {
-        code += `${node.textContent}`
-      } else {
-        code += `${node.textContent}\n`
-      }
-    }
-
-    return code
-  }
-
-  return tempDiv.textContent
+  const pre =
+    root.type === "root" &&
+    root.children.find(
+      (child): child is Element => child.type === "element" && child.tagName === "pre",
+    )
+  const text = readText(pre || root)
+  if (lines.length) return `${lines.join("\n")}\n`
+  return nestedSpans && !hasBreak ? `${text}\n` : text
 }
 
 const Style: Components["style"] = ({ node, ...props }) => {

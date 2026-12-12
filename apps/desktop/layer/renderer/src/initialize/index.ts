@@ -4,7 +4,7 @@ import { DEV, ELECTRON_BUILD, IN_ELECTRON } from "@follow/shared/constants"
 import { hydrateDatabaseToStore } from "@follow/store/hydrate"
 import { whoami } from "@follow/store/user/getters"
 import { userSyncService } from "@follow/store/user/store"
-import { tracker } from "@follow/tracker"
+import { setProxyTracker, tracker } from "@follow/tracker"
 import { repository } from "@pkg"
 import { enableMapSet } from "immer"
 
@@ -14,7 +14,6 @@ import { settingSyncQueue } from "~/modules/settings/helper/sync-queue"
 import { ElectronCloseEvent, ElectronShowEvent } from "~/providers/invalidate-query-provider"
 
 import { appLog } from "../lib/log"
-import { initAnalytics } from "./analytics"
 import { registerHistoryStack } from "./history"
 import { doMigration } from "./migrates"
 import { initializeSettings } from "./settings"
@@ -26,6 +25,8 @@ declare global {
 }
 
 export const initializeApp = async () => {
+  // Keep shared tracking calls local and prevent the web analytics SDK from loading in Electron.
+  if (ELECTRON) setProxyTracker({ enabled: true, sender: async () => {} })
   appLog(`${APP_NAME}: Follow everything in one place`, repository.url)
 
   const dataHydratedTime = await apm("hydrateDatabaseToStore", () => {
@@ -81,7 +82,10 @@ export const initializeApp = async () => {
   apm("initializeSettings", initializeSettings)
 
   await apm("i18n", initI18n)
-  await apm("initAnalytics", initAnalytics)
+  if (!ELECTRON) {
+    const { initAnalytics } = await import("./analytics")
+    await apm("initAnalytics", initAnalytics)
+  }
 
   void apm("setting sync", async () => {
     await settingSyncQueue.init()
@@ -112,10 +116,10 @@ export const initializeApp = async () => {
   })
 }
 
-const apm = async (label: string, fn: () => Promise<any> | any) => {
+const apm = async (label: string, fn: () => unknown) => {
   const start = Date.now()
-  const result = await fn()
-  const end = Date.now()
-  appLog(`${label} took ${end - start}ms`)
-  return result
+  await fn()
+  const elapsed = Date.now() - start
+  appLog(`${label} took ${elapsed}ms`)
+  return elapsed
 }

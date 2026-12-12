@@ -11,12 +11,9 @@ export function cleanupUnnecessaryFilesPlugin(files: string[]): Plugin {
     configResolved(resolvedConfig) {
       config = resolvedConfig
     },
-    async generateBundle(_options) {
+    async writeBundle() {
       await Promise.all(
-        files.map((file) => {
-          console.info(`Deleting ${path.join(config.build.outDir, file)}`)
-          return fs.promises.unlink(path.join(config.build.outDir, file))
-        }),
+        files.map((file) => fs.promises.rm(path.join(config.build.outDir, file), { force: true })),
       )
     },
   }

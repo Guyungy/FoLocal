@@ -1,4 +1,5 @@
 import "./wdyr"
+import "./styles/font"
 import "./styles/main.css"
 
 import { IN_ELECTRON, WEB_BUILD } from "@follow/shared/constants"

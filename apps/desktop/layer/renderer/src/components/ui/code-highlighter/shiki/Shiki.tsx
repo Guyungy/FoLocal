@@ -1,14 +1,10 @@
 import { ELECTRON_BUILD } from "@follow/shared/constants"
 import { cn } from "@follow/utils/utils"
-import { useIsomorphicLayoutEffect } from "foxact/use-isomorphic-layout-effect"
 import type { FC } from "react"
-import { memo, useInsertionEffect, useMemo, useRef, useState } from "react"
-import type {
-  BundledLanguage,
-  BundledTheme,
-  DynamicImportLanguageRegistration,
-  DynamicImportThemeRegistration,
-} from "shiki"
+import { useEffect, useMemo, useState } from "react"
+import type { BundledLanguage, BundledTheme } from "shiki"
+import { bundledLanguages } from "shiki/langs"
+import { bundledThemes } from "shiki/themes"
 
 import { useUISettingKey } from "~/atoms/settings/ui"
 import { ipcServices } from "~/lib/client"
@@ -32,116 +28,69 @@ export interface ShikiProps {
   theme?: string
 }
 
-let langModule: Record<BundledLanguage, DynamicImportLanguageRegistration> | null = null
-let themeModule: Record<BundledTheme, DynamicImportThemeRegistration> | null = null
-let bundledLanguagesKeysSet: Set<string> | null = null
+// Multiple code blocks can request the same grammar or theme before the first import finishes.
+const pending = new Map<string, Promise<void>>()
+
+function loadOnce(key: string, load: () => Promise<void>) {
+  const existing = pending.get(key)
+  if (existing) return existing
+  const task = load().finally(() => pending.delete(key))
+  pending.set(key, task)
+  return task
+}
+
+function loadLanguage(language: string) {
+  if (!Object.hasOwn(bundledLanguages, language) || shiki.getLoadedLanguages().includes(language))
+    return
+  return loadOnce(`lang:${language}`, async () => {
+    await shiki.loadLanguage(await bundledLanguages[language as BundledLanguage]())
+  })
+}
+
+function loadTheme(theme: string) {
+  if (!Object.hasOwn(bundledThemes, theme) || shiki.getLoadedThemes().includes(theme)) return
+  return loadOnce(`theme:${theme}`, async () => {
+    await shiki.loadTheme(await bundledThemes[theme as BundledTheme]())
+  })
+}
 
 export const ShikiHighLighter: FC<ShikiProps> = (props) => {
   const { code, language, className, theme: overrideTheme } = props
-  const [currentLanguage, setCurrentLanguage] = useState(language || "plaintext")
-
   const guessCodeLanguage = useUISettingKey("guessCodeLanguage")
-  useInsertionEffect(() => {
-    if (!guessCodeLanguage) return
-    if (language || !ELECTRON_BUILD) return
+  const [guess, setGuess] = useState<{ code: string; language: string }>()
+  const currentLanguage =
+    language || (guessCodeLanguage && guess?.code === code && guess.language) || "plaintext"
 
-    if (!bundledLanguagesKeysSet) {
-      import("shiki/langs")
-        .then(({ bundledLanguages }) => {
-          langModule = bundledLanguages
-          bundledLanguagesKeysSet = new Set(Object.keys(bundledLanguages))
-        })
-        .then(guessLanguage)
-    } else {
-      guessLanguage()
+  useEffect(() => {
+    if (!guessCodeLanguage || language || !ELECTRON_BUILD) return
+    let cancelled = false
+    ipcServices?.reader.detectCodeStringLanguage({ codeString: code }).then(
+      (result) => {
+        if (!cancelled && result && Object.hasOwn(bundledLanguages, result.languageId))
+          setGuess({ code, language: result.languageId })
+      },
+      () => undefined,
+    )
+    return () => {
+      cancelled = true
     }
-
-    function guessLanguage() {
-      return ipcServices?.reader.detectCodeStringLanguage({ codeString: code }).then((result) => {
-        if (!result) {
-          return
-        }
-        if (bundledLanguagesKeysSet?.has(result.languageId)) {
-          setCurrentLanguage(result.languageId)
-        }
-      })
-    }
-  }, [guessCodeLanguage])
-
-  const loadThemesRef = useRef([] as string[])
-  const loadLanguagesRef = useRef([] as string[])
+  }, [code, guessCodeLanguage, language])
 
   const [loaded, setLoaded] = useState(false)
-
   const codeTheme = useShikiDefaultTheme(overrideTheme)
 
-  useIsomorphicLayoutEffect(() => {
-    let isMounted = true
+  useEffect(() => {
+    let cancelled = false
     setLoaded(false)
-
-    async function loadShikiLanguage(language: string, languageModule: any) {
-      if (!shiki) return
-      if (!shiki.getLoadedLanguages().includes(language)) {
-        await shiki.loadLanguage(await languageModule())
-      }
-    }
-    async function loadShikiTheme(theme: string, themeModule: any) {
-      if (!shiki) return
-      if (!shiki.getLoadedThemes().includes(theme)) {
-        await shiki.loadTheme(await themeModule())
-      }
-    }
-
-    async function register() {
-      if (!currentLanguage || !codeTheme) return
-
-      const [{ bundledLanguages }, { bundledThemes }] =
-        langModule && themeModule
-          ? [
-              {
-                bundledLanguages: langModule,
-              },
-              { bundledThemes: themeModule },
-            ]
-          : await Promise.all([import("shiki/langs"), import("shiki/themes")])
-
-      langModule = bundledLanguages
-      themeModule = bundledThemes
-
-      if (
-        currentLanguage &&
-        loadLanguagesRef.current.includes(currentLanguage) &&
-        codeTheme &&
-        loadThemesRef.current.includes(codeTheme)
-      ) {
-        return
-      }
-      return Promise.all([
-        (async () => {
-          if (currentLanguage) {
-            const importFn = (bundledLanguages as any)[currentLanguage]
-            if (!importFn) return
-            await loadShikiLanguage(currentLanguage || "", importFn)
-            loadLanguagesRef.current.push(currentLanguage)
-          }
-        })(),
-        (async () => {
-          if (codeTheme) {
-            const importFn = (bundledThemes as any)[codeTheme]
-            if (!importFn) return
-            await loadShikiTheme(codeTheme || "", importFn)
-            loadThemesRef.current.push(codeTheme)
-          }
-        })(),
-      ])
-    }
-    register().then(() => {
-      if (isMounted) {
-        setLoaded(true)
-      }
-    })
+    Promise.all([loadLanguage(currentLanguage), loadTheme(codeTheme)]).then(
+      () => {
+        if (!cancelled) setLoaded(true)
+      },
+      // Leave the plain text fallback visible if an optional chunk cannot load.
+      () => undefined,
+    )
     return () => {
-      isMounted = false
+      cancelled = true
     }
   }, [codeTheme, currentLanguage])
 
@@ -155,7 +104,6 @@ export const ShikiHighLighter: FC<ShikiProps> = (props) => {
   return <ShikiCode {...props} language={currentLanguage} codeTheme={codeTheme} />
 }
 
-export const MemoizedShikiCode = memo(ShikiHighLighter)
 const ShikiCode: FC<
   ShikiProps & {
     codeTheme: string

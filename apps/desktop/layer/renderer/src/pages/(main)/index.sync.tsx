@@ -6,6 +6,9 @@ import { getUISettings } from "~/atoms/settings/ui"
 import { ROUTE_ENTRY_PENDING, ROUTE_FEED_PENDING, ROUTE_VIEW_ALL } from "~/constants"
 import { computeTimelineTabLists } from "~/hooks/biz/useTimelineList"
 
+// The generated synchronous route imports a handle even for redirect-only pages.
+export const handle = undefined
+
 export function Component() {
   return null
 }

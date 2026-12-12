@@ -233,7 +233,7 @@ export default ({ mode }) => {
       createDependencyChunksPlugin([
         //  React framework
         ["react", "react-dom"],
-        ["react-error-boundary", "react-dom/server", "react-router"],
+        ["react-error-boundary", "react-router"],
         // Data Statement
         ["zustand", "jotai", "use-context-selector", "immer"],
         // Remark
@@ -254,7 +254,6 @@ export default ({ mode }) => {
           "rehype-infer-description-meta",
           "hast-util-to-jsx-runtime",
           "hast-util-to-text",
-          "react-shadow",
         ],
         ["vfile", "unified"],
         ["es-toolkit/compat"],
