@@ -33,14 +33,14 @@ FoLocal 是一款独立维护的 macOS 应用。打开即可阅读，不需要�
 
 ## 一眼看懂 FoLocal
 
-| 能力 | 说明 |
-| --- | --- |
-| 🔒 完全本地 | Electron 内嵌本地 API，SQLite 保存订阅、文章、已读、收藏、摘要和设置 |
-| ✨ 开箱即用 | 移除注册、登录、退出和会话 Cookie，安装后直接使用 |
-| 📡 RSSHub 兼容 | 支持普通 RSS/Atom 与 `rsshub://`，实例异常时自动切换并记录健康状态 |
-| 🤖 自选 AI | 配置任意 OpenAI-compatible 服务，支持发现模型与连接测试 |
-| 📦 数据可迁移 | 支持 Follow/Folo 数据库导入、OPML 导入导出、完整备份与恢复 |
-| 📖 长文优化 | 过滤过短内容、净化列表摘要、改善正文抽取和摘要回退 |
+| 能力           | 说明                                                                 |
+| -------------- | -------------------------------------------------------------------- |
+| 🔒 完全本地    | Electron 内嵌本地 API，SQLite 保存订阅、文章、已读、收藏、摘要和设置 |
+| ✨ 开箱即用    | 移除注册、登录、退出和会话 Cookie，安装后直接使用                    |
+| 📡 RSSHub 兼容 | 支持普通 RSS/Atom 与 `rsshub://`，实例异常时自动切换并记录健康状态   |
+| 🤖 自选 AI     | 配置任意 OpenAI-compatible 服务，支持发现模型与连接测试              |
+| 📦 数据可迁移  | 支持 Follow/Folo 数据库导入、OPML 导入导出、完整备份与恢复           |
+| 📖 长文优化    | 过滤过短内容、净化列表摘要、改善正文抽取和摘要回退                   |
 
 ## 核心功能
 
@@ -82,6 +82,7 @@ API Key 仅保存在本机应用数据目录中；本地兼容服务可留空。
 - 支持 OPML 导入与导出。
 - 支持完整配置备份、完整性校验、升级前快照和恢复失败回滚。
 - 与官方 Folo 使用独立的应用标识、URL 协议和数据目录，可同时安装。
+- Electron 桌面版不初始化上游网页的 PostHog 和 Google Analytics 统计。
 
 ## 下载与安装
 
@@ -100,6 +101,9 @@ SHA-256 校验值。
 
 项目使用 **pnpm workspace** 与 Turbo。请勿使用 npm 安装依赖。
 
+推送到 `dev` 会运行自动检查和桌面构建。分支项目默认跳过面向上游站点的 Cloudflare 部署。
+如需自行部署，请先调整目标域名和凭据，再将仓库变量 `ENABLE_CLOUDFLARE_DEPLOY` 设为 `true`。
+
 ```bash
 # 安装依赖
 pnpm install --frozen-lockfile
@@ -114,6 +118,9 @@ pnpm --dir apps/desktop run dev:electron
 pnpm run typecheck
 pnpm run format:check
 pnpm run test
+
+# 使用独立临时数据库测试本地阅读性能（100 个订阅、12,000 篇文章，无需联网）
+pnpm --filter @follow/server run benchmark:local
 
 # 构建并打包桌面应用
 pnpm --dir apps/desktop run build:electron-vite

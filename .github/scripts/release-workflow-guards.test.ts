@@ -5,6 +5,15 @@ import { describe, expect, it } from "vitest"
 const workflow = (name: string) => readFileSync(`.github/workflows/${name}`, "utf8")
 
 describe("release build workflow guards", () => {
+  it.each(["desktop", "landing", "ssr"])(
+    "requires opt-in for %s Cloudflare deploys on forks",
+    (target) => {
+      expect(workflow(`deploy-cloudflare-${target}.yml`)).toContain(
+        "if: github.repository == 'RSSNext/Folo' || vars.ENABLE_CLOUDFLARE_DEPLOY == 'true'",
+      )
+    },
+  )
+
   it("skips direct mobile push builds for desktop release commits on main", () => {
     const androidWorkflow = workflow("build-android.yml")
     const iosWorkflow = workflow("build-ios.yml")

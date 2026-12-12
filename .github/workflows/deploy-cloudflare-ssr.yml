@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.repository == 'RSSNext/Folo' || vars.ENABLE_CLOUDFLARE_DEPLOY == 'true'
     name: Build & Deploy SSR Worker
     runs-on: ubuntu-latest
     env:
