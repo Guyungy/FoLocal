@@ -11,6 +11,10 @@ on:
       - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
     inputs:
+      folocal_release:
+        type: boolean
+        description: "Build production installers and prepare a FoLocal release draft from dev"
+        default: false
       tag_version:
         type: boolean
         description: "Tag Version"
@@ -41,16 +45,18 @@ jobs:
   release:
     if: >-
       github.secret_source != 'None' &&
+      (!inputs.folocal_release || (github.repository == 'Guyungy/FoLocal' && github.ref == 'refs/heads/dev' && !inputs.store && !inputs.tag_version)) &&
       (
         github.event_name != 'push' ||
         !(
+          (github.repository == 'Guyungy/FoLocal' && startsWith(github.event.head_commit.message, 'release(desktop):')) ||
           (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message || '', 'release(desktop):')) ||
           (github.ref == 'refs/heads/mobile-main' && contains(github.event.head_commit.message || '', 'release(mobile):'))
         )
       )
     runs-on: ${{ matrix.os }}
     env:
-      PROD: ${{ github.event.inputs.tag_version == 'true' || github.ref_type == 'tag' || github.event.inputs.store == 'true' }}
+      PROD: ${{ inputs.folocal_release || github.event.inputs.tag_version == 'true' || github.ref_type == 'tag' || github.event.inputs.store == 'true' }}
       RELEASE: ${{ github.event.inputs.tag_version == 'true' || github.ref_type == 'tag' }}
 
     strategy:
@@ -136,6 +142,14 @@ jobs:
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles
 
+      - name: Configure FoLocal production endpoints
+        if: inputs.folocal_release
+        shell: bash
+        run: |
+          echo 'VITE_API_URL=http://localhost:3000' >> "$GITHUB_ENV"
+          echo 'VITE_WEB_URL=http://localhost:5173' >> "$GITHUB_ENV"
+          echo 'VITE_BUILD_TYPE=production' >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: pnpm i
 
@@ -148,6 +162,7 @@ jobs:
         run: pnpm run build:packages
 
       - name: Update main hash
+        if: ${{ !inputs.folocal_release }}
         working-directory: apps/desktop
         run: pnpm update:main-hash
       - name: Build - Vite
@@ -176,6 +191,16 @@ jobs:
             pnpm exec electron-forge make --arch=x64 --platform=darwin ${{ env.PROD == 'false' && '--mode=staging' || '' }}
             pnpm exec electron-forge make --arch=arm64 --platform=darwin ${{ env.PROD == 'false' && '--mode=staging' || '' }}
             pnpm exec tsx scripts/merge-yml.ts
+
+      - name: Verify FoLocal macOS bundles
+        if: inputs.folocal_release && runner.os == 'macOS'
+        working-directory: apps/desktop
+        run: |
+          for arch in arm64 x64; do
+            app="out/FoLocal-darwin-$arch/FoLocal.app"
+            codesign --verify --deep --strict "$app"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = is.folocal.local
+          done
 
       - name: Resolve desktop build version
         if: runner.os == 'macOS' && github.event.inputs.store == 'true'
@@ -239,6 +264,7 @@ jobs:
           name: macos-arm64-dmg
           path: |
             apps/desktop/out/make/**/*arm64.dmg
+            apps/desktop/out/make/**/*arm64.zip
             apps/desktop/out/make/**/latest-mac.yml
           retention-days: 90
 
@@ -249,6 +275,7 @@ jobs:
           name: macos-x64-dmg
           path: |
             apps/desktop/out/make/**/*x64.dmg
+            apps/desktop/out/make/**/*x64.zip
             apps/desktop/out/make/**/latest-mac.yml
           retention-days: 90
 
@@ -401,6 +428,35 @@ jobs:
             apps/desktop/out/make/**/*.yml
             apps/desktop/dist/manifest.yml
             apps/desktop/dist/*.tar.gz
+
+  folocal-draft:
+    if: inputs.folocal_release && github.repository == 'Guyungy/FoLocal' && github.ref == 'refs/heads/dev'
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+      - name: Check installer set and create draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          mkdir release
+          for suffix in macos-{arm64,x64}.{dmg,zip} windows-x64.exe linux-x64.{AppImage,deb}; do
+            file="FoLocal-$version-$suffix"
+            path=$(find installers -type f -name "$file")
+            test -s "$path"
+            cp "$path" release/
+          done
+          (cd release && sha256sum FoLocal-* > SHA256SUMS.txt)
+          gh release create "desktop/v$version" --draft --target "$GITHUB_SHA" \
+            --title "FoLocal v$version" --notes "FoLocal v$version" release/*
 
   publish-release:
     if: github.secret_source != 'None' && needs.release.result == 'success' && (github.event.inputs.tag_version == 'true' || github.ref_type == 'tag')

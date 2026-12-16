@@ -24,7 +24,7 @@
 
 ---
 
-FoLocal 是一款独立维护的 macOS 应用。打开即可阅读，不需要注册登录，不依赖远程业务
+FoLocal 是一款独立维护的桌面应用。打开即可阅读，不需要注册登录，不依赖远程业务
 后端，也不会把你的阅读数据同步到默认云服务。
 
 > [!NOTE]
@@ -86,16 +86,15 @@ API Key 仅保存在本机应用数据目录中；本地兼容服务可留空。
 
 ## 下载与安装
 
-> [!TIP]
-> 推荐直接下载 DMG 安装。FoLocal 使用独立的应用标识、URL 协议和数据目录，可以与官方
-> Folo 同时安装，互不覆盖。
+从 [GitHub Releases](https://github.com/Guyungy/FoLocal/releases/latest) 下载适合本机的安装包。
+建议先对照同一版本的 `SHA256SUMS.txt` 核对文件校验值。
 
-目前发布 **macOS Apple Silicon（arm64）** 构建，可从
-[GitHub Releases](https://github.com/Guyungy/FoLocal/releases) 下载 DMG 或 ZIP。
+- **Windows x64** 请选择 `windows-x64.exe`。安装包未进行代码签名。
+- **macOS** 可选择 DMG 或 ZIP。Apple 芯片请选择 `macos-arm64`，Intel 芯片请选择
+  `macos-x64`。应用使用 ad-hoc 签名，尚未经过 Apple 公证。
+- **Linux x64** 可使用 AppImage，Debian 和 Ubuntu 用户也可选择 DEB 包。
 
-当前安装包使用 ad-hoc 签名，尚未经过 Apple 公证。如果首次启动被 Gatekeeper 拦截，请在
-“系统设置 → 隐私与安全性”中确认打开，或右键应用选择“打开”。建议核对发布页提供的
-SHA-256 校验值。
+FoLocal 使用独立的应用标识、URL 协议和数据目录，可以与官方 Folo 同时安装。
 
 ## 本地开发
 

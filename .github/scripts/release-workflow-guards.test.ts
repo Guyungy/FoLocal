@@ -5,6 +5,16 @@ import { describe, expect, it } from "vitest"
 const workflow = (name: string) => readFileSync(`.github/workflows/${name}`, "utf8")
 
 describe("release build workflow guards", () => {
+  it("builds production installers for a manual FoLocal draft without publishing to stores", () => {
+    const desktop = workflow("build-desktop.yml")
+    expect(desktop).toContain("PROD: ${{ inputs.folocal_release ||")
+    expect(desktop).toContain("!inputs.store && !inputs.tag_version")
+    expect(desktop).toContain(
+      'gh release create "desktop/v$version" --draft --target "$GITHUB_SHA"',
+    )
+    expect(desktop).toContain("sha256sum FoLocal-* > SHA256SUMS.txt")
+  })
+
   it.each(["desktop", "landing", "ssr"])(
     "requires opt-in for %s Cloudflare deploys on forks",
     (target) => {

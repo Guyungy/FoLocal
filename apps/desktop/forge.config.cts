@@ -288,8 +288,9 @@ const config: ForgeConfig = {
       : [
           new MakerSquirrel({
             name: isStaging ? `${LOCAL_APP_NAME}Staging` : LOCAL_APP_NAME,
-            setupIcon: isStaging ? "resources/icon-staging.ico" : "resources/icon.ico",
-            iconUrl: "https://app.folo.is/favicon.ico",
+            setupIcon: isStaging ? "resources/icon-staging.ico" : "resources/icon-local.ico",
+            iconUrl:
+              "https://raw.githubusercontent.com/Guyungy/FoLocal/dev/apps/desktop/resources/icon-local.ico",
           }),
         ]),
   ],

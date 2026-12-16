@@ -101,7 +101,7 @@
     "workbox-build": "7.4.1",
     "workbox-window": "7.4.1"
   },
-  "runtimeVersion": "1.13.0",
+  "runtimeVersion": "1.13.2",
   "productName": "FoLocal",
-  "mainHash": "f929218f58222dd94b64aa2e2fb0a7bcb210b1b261ffeadbc356e659162664f6"
+  "mainHash": "9890223b587947a970bedf5d3050c870702dbc384c1665c6273321ad5f793b2c"
 }

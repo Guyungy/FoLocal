@@ -48,7 +48,7 @@ async function main() {
 }
 
 const isExecutedDirectly = process.argv[1]
-  ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  ? path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
   : false
 
 if (isExecutedDirectly) {
